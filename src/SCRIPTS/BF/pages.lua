@@ -20,6 +20,10 @@ if apiVersion >= 1.16 then
     PageFiles[#PageFiles + 1] = { title = "Rates", script = "rates.lua" }
 end
 
+if apiVersion >= 1.43 and not radio.highRes then
+    PageFiles[#PageFiles + 1] = { title = "Rate Curve", script = "rate_curve.lua" }
+end
+
 if apiVersion >= 1.16 then
     PageFiles[#PageFiles + 1] = { title = "Advanced PIDs", script = "pid_advanced.lua" }
 end

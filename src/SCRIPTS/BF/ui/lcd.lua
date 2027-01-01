@@ -107,6 +107,9 @@ local function drawScreen()
             lcd.drawText(f.sp or f.x, y, val, valueOptions)
         end
     end
+    if Page.draw then
+        Page.draw(Page)
+    end
     drawScreenTitle("Betaflight / "..Page.title)
 end
 
