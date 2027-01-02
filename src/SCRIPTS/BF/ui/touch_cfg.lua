@@ -944,6 +944,7 @@ local function drawDashboard(x, topY, bottomY)
     local st = Status.fcStatus
     local board = Status.getBoardInfo()
     local telem = Controller.hasTelemetry()
+    local blockers = Status.armingBlockers()
 
     -- 1. Top Row (156px): Live 3D Quadcopter (Left) + Status & Setup Controls (Right)
     local topH = 156
@@ -956,14 +957,15 @@ local function drawDashboard(x, topY, bottomY)
             local rx = x + droneW + 6
             local rw = cw - droneW - 6
             local stFresh = Status.isStatusFresh()
-            local stCol = (not telem or (stFresh and st.armed)) and T.COL_ERR or (stFresh and T.COL_OK or T.COL_AMBER)
+            local stCol = (not telem or (stFresh and st.armed)) and T.COL_ERR or ((stFresh and #blockers == 0) and T.COL_OK or T.COL_AMBER)
 
             T.card(rx, y, rw, topH, stCol)
 
-            -- Armed / Disarmed / Offline / Sync badge
+            -- Armed / Disarmed / Can't arm / Offline / Sync badge
             local stTxt = "OFFLINE"
             if telem then
                 if not stFresh then stTxt = "SYNC..."
+                elseif #blockers > 0 then stTxt = "CAN'T ARM"
                 else stTxt = st.armed and "ARMED" or "DISARMED" end
             end
             T.badge(rx + 8, y + 4, rw - 14, 17, stTxt, stCol, T.TXT_DARK, T.FL_SML)
@@ -1086,25 +1088,33 @@ local function drawDashboard(x, topY, bottomY)
             T.fill(x + 5, subY, cw - 6, subH, T.BG_CARD_ALT)
             local subTextY = subY + math.floor((subH - 13) / 2)
 
-            local apiTxt = string.format("API %.2f", apiVersion or 0)
-            T.text(x + 10, subTextY, apiTxt, T.COL_CYAN, T.FL_SML)
+            if #blockers > 0 then
+                -- Tools, one tap away, explains each reason
+                local why = blockers[1][1]
+                if blockers[2] then why = why .. ", " .. blockers[2][1] end
+                if #blockers > 2 then why = why .. " +" .. (#blockers - 2) end
+                T.text(x + 10, subTextY, why, T.COL_AMBER, T.FL_SML)
+            else
+                local apiTxt = string.format("API %.2f", apiVersion or 0)
+                T.text(x + 10, subTextY, apiTxt, T.COL_CYAN, T.FL_SML)
 
-            local midTxt = "Cycle: ---"
-            if st.loaded and st.cycleTime > 0 then
-                if board and board.gyroSampleRateHz and board.gyroSampleRateHz > 0 then
-                    midTxt = string.format("%.0fkHz | %dus", board.gyroSampleRateHz / 1000, st.cycleTime)
-                else
-                    midTxt = string.format("Cycle: %dus", st.cycleTime)
+                local midTxt = "Cycle: ---"
+                if st.loaded and st.cycleTime > 0 then
+                    if board and board.gyroSampleRateHz and board.gyroSampleRateHz > 0 then
+                        midTxt = string.format("%.0fkHz | %dus", board.gyroSampleRateHz / 1000, st.cycleTime)
+                    else
+                        midTxt = string.format("Cycle: %dus", st.cycleTime)
+                    end
+                elseif board and board.gyroSampleRateHz and board.gyroSampleRateHz > 0 then
+                    midTxt = string.format("Gyro: %.0fkHz", board.gyroSampleRateHz / 1000)
                 end
-            elseif board and board.gyroSampleRateHz and board.gyroSampleRateHz > 0 then
-                midTxt = string.format("Gyro: %.0fkHz", board.gyroSampleRateHz / 1000)
-            end
-            T.text(x + math.floor(cw / 2) + 4, subTextY, midTxt, T.TXT_MAIN, bit32.bor(T.FL_SML, T.FL_CENTER))
+                T.text(x + math.floor(cw / 2) + 4, subTextY, midTxt, T.TXT_MAIN, bit32.bor(T.FL_SML, T.FL_CENTER))
 
-            local i2cErr = st.loaded and (st.i2cErrors or 0) or 0
-            local i2cCol = (not st.loaded) and T.TXT_MUTED or ((i2cErr == 0) and T.COL_OK or T.COL_ERR)
-            local i2cTxt = st.loaded and ("I2C: " .. tostring(i2cErr)) or "I2C: ---"
-            T.text(x + cw - 8, subTextY, i2cTxt, i2cCol, bit32.bor(T.FL_SML, T.FL_RIGHT))
+                local i2cErr = st.loaded and (st.i2cErrors or 0) or 0
+                local i2cCol = (not st.loaded) and T.TXT_MUTED or ((i2cErr == 0) and T.COL_OK or T.COL_ERR)
+                local i2cTxt = st.loaded and ("I2C: " .. tostring(i2cErr)) or "I2C: ---"
+                T.text(x + cw - 8, subTextY, i2cTxt, i2cCol, bit32.bor(T.FL_SML, T.FL_RIGHT))
+            end
         end
 
         -- Tap card to jump straight to full FC Info & Maintenance (Tools)
@@ -1305,7 +1315,27 @@ local function drawTools(x, topY, bottomY)
     end
     y = y + ih + 6
 
-    -- 2. Maintenance Actions
+    -- 2. Reasons why the FC refuses to arm
+    local blockers = Status.armingBlockers()
+    if #blockers > 0 then
+        -- Small screens have larger text for their size: the hint goes below the name
+        local stacked = T.gfx.S < 0.8
+        local lineH = math.max(17, T.gfx.fontH(T.FL_SML))
+        local rowH = stacked and lineH * 2 or lineH
+        local ah = lineH + 7 + #blockers * rowH
+        if y + ah > topY and y < bottomY then
+            T.card(x, y, cw, ah, T.COL_AMBER)
+            T.text(x + 10, y + 4, "WHY IT CAN'T ARM", T.COL_AMBER, T.FL_SML)
+            for i = 1, #blockers do
+                local ly = y + 4 + lineH + (i - 1) * rowH
+                T.text(x + 10, ly, blockers[i][1], T.TXT_MAIN, T.FL_SML)
+                T.text(x + (stacked and 20 or 130), ly + (stacked and lineH or 0), blockers[i][2], T.TXT_MUTED, T.FL_SML)
+            end
+        end
+        y = y + ah + 6
+    end
+
+    -- 3. Maintenance Actions
     if y + 18 > topY and y < bottomY then
         T.fill(x, y + 2, 4, 13, T.BF_ORANGE)
         T.text(x + 10, y + 2, "CONTROLLER MAINTENANCE", T.BF_ORANGE, T.FL_SML)

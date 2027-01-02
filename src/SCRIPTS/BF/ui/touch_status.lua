@@ -17,9 +17,46 @@ local POLL_TIMEOUT = 80
 local pendingCmd = nil
 local pendingTS = 0
 
+-- Arming disable flags in firmware bit order (API 1.42+), with the names the OSD
+-- and the CLI use. ARM_SWITCH is not listed: its bit changes between releases,
+-- but it is always the last one.
+local ARMING_FLAGS = {
+    { "NOGYRO",       "Gyro not detected" },
+    { "FAILSAFE",     "Failsafe is active" },
+    { "RXLOSS",       "No valid receiver signal" },
+    { "NOT_DISARMED", "Link is back: arm switch off" },
+    { "BOXFAILSAFE",  "Failsafe switch is on" },
+    { "RUNAWAY",      "Runaway takeoff: arm switch off" },
+    { "CRASH",        "Crash detected: arm switch off" },
+    { "THROTTLE",     "Throttle is not low" },
+    { "ANGLE",        "Craft is not level" },
+    { "BOOTGRACE",    "Starting up, please wait" },
+    { "NOPREARM",     "Prearm switch is off" },
+    { "LOAD",         "CPU load is too high" },
+    { "CALIB",        "Calibrating sensors, do not move" },
+    { "CLI",          "CLI is open" },
+    { "CMS",          "OSD menu is open" },
+    { "BST",          "Blocked by BST" },
+    { "MSP",          "Configurator is connected" },
+    { "PARALYZE",     "Paralyze mode: power cycle" },
+    { "GPS",          "Not enough GPS satellites" },
+    { "RESCUE_SW",    "GPS Rescue switch is on" },
+    { "DSHOT_TELEM",  "No RPM telemetry from the ESCs" },
+    { "REBOOT_REQD",  "Reboot the flight controller" },
+    { "DSHOT_BBANG",  "DShot bitbang error" },
+    { "NO_ACC_CAL",   "Calibrate the accelerometer" },
+    { "MOTOR_PROTO",  "No motor protocol selected" },
+    { "FLIP_SWITCH",  "Crash flip switch is on" },
+    { "ALT_HOLD_SW",  "Altitude hold switch is on" },
+    { "POS_HOLD_SW",  "Position hold switch is on" },
+    { "AUTOPILOT_SW", "Autopilot switch is on" },
+}
+local ARM_SWITCH = { "ARM_SWITCH", "Arm switch off, then on again" }
+
 -- Live FC status (MSP_STATUS_EX)
 Status.fcStatus = {
     loaded = false,
+    armingBlockers = {},
     cycleTime = 0,
     i2cErrors = 0,
     sensors = 0,
@@ -356,6 +393,11 @@ function Status.isArmedKnownSafe()
     return Status.isStatusFresh() and not Status.fcStatus.armed
 end
 
+-- Reasons why a disarmed FC refuses to arm; empty when it is ready or unknown
+function Status.armingBlockers()
+    return Status.isArmedKnownSafe() and Status.fcStatus.armingBlockers or {}
+end
+
 -- Drops any in-flight dashboard/armed poll so a page read or save starts immediately
 function Status.cancelPendingPoll()
     if pendingCmd ~= nil then
@@ -462,6 +504,25 @@ local function parseAttitude(rx_buf)
     att.lastRxTS = getTime()
 end
 
+-- Returns the { name, hint } entries of the reasons why the FC refuses to arm.
+-- The flags follow a variable number of flight mode bytes. They are tested byte
+-- by byte because a 32-bit mask does not fit in every Lua number type.
+local function parseArmingBlockers(rx_buf)
+    local out = {}
+    local countIdx = 17 + bit32.band(rx_buf[16] or 0, 0x0F)
+    if apiVersion < 1.42 or #rx_buf < countIdx + 4 then
+        return out
+    end
+    local count = math.min(rx_buf[countIdx], 32)
+    for i = 0, count - 1 do
+        local flagByte = rx_buf[countIdx + 1 + math.floor(i / 8)]
+        if bit32.btest(flagByte, bit32.lshift(1, i % 8)) then
+            out[#out + 1] = (i == count - 1) and ARM_SWITCH or ARMING_FLAGS[i + 1] or { "FLAG " .. i, "Unknown reason" }
+        end
+    end
+    return out
+end
+
 local function parseStatusEx(rx_buf)
     if #rx_buf < 15 then return end
     local st = Status.fcStatus
@@ -473,6 +534,7 @@ local function parseStatusEx(rx_buf)
     st.cpuLoad         = bit32.bor(rx_buf[12] or 0, bit32.lshift(rx_buf[13] or 0, 8))
     st.pidProfileCount = rx_buf[14] or 3
     st.rateProfile     = (rx_buf[15] or 0) + 1
+    st.armingBlockers  = parseArmingBlockers(rx_buf)
     st.loaded          = true
     st.lastRxTS        = getTime()
 end
